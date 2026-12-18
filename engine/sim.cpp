@@ -32,7 +32,7 @@ static std::string num(double v, int digits = 3) {
 
 // ------------------------------------------------------------------ --process
 
-int run_process(const std::wstring &in, const std::wstring &outp, int level) {
+int run_process(const std::wstring &in, const std::wstring &outp, int level, bool floor) {
     std::vector<float> x;
     if (!read_f32(in, x)) {
         err("Cannot read " + utf8(in) + ".\n");
@@ -41,6 +41,7 @@ int run_process(const std::wstring &in, const std::wstring &outp, int level) {
     set_ftz_daz();
     Suppressor sup;
     sup.reset(level);
+    if (!floor) sup.set_floor(0);
     const size_t n = x.size();
     const size_t frames = (n + kFrame - 1) / kFrame;
     std::vector<float> y(frames * kFrame);
@@ -153,6 +154,7 @@ int run_simulate(const SimArgs &a) {
     st.trace = true;
     int level = shm ? shm->level() : a.level;
     st.reset(level, period, packet);
+    if (!a.floor) st.sup.set_floor(0);
     SimRender dev;
     dev.pdur = (period / (double)kRate) / (1.0 + a.drift_ppm * 1e-6);
     dev.phase = a.phase;

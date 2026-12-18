@@ -72,8 +72,8 @@ def load(path, dtype='<f4'):
     return np.fromfile(str(path), dtype)
 
 
-def process(inp, out, level):
-    r = run([EXE, '--process', inp, out, '--level', level])
+def process(inp, out, level, floor=True):
+    r = run([EXE, '--process', inp, out, '--level', level] + ([] if floor else ['--no-floor']))
     if r.returncode != 0:
         raise AssertionError(r.stderr)
     return json.loads(r.stdout)
@@ -157,7 +157,7 @@ class ProcessTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.x = load(WORK / 'on01.f32')
-        cls.stats = {lv: process(WORK / 'on01.f32', WORK / f'p{lv}.f32', lv) for lv in (0, 1, 2)}
+        cls.stats = {lv: process(WORK / 'on01.f32', WORK / f'p{lv}.f32', lv, floor=False) for lv in (0, 1, 2)}
         cls.y = {lv: load(WORK / f'p{lv}.f32') for lv in (0, 1, 2)}
         REPORT['process'] = cls.stats[0]
 
@@ -188,6 +188,35 @@ class ProcessTests(unittest.TestCase):
         self.assertLess(s['load'], 0.5, s)
 
 
+class GatedSilenceTests(unittest.TestCase):
+    """A receiver that sends near-digital silence between and inside words (DJI Mic Rx, about
+    -98 dBFS). Without the input's noise floor the fine-tuned model cut "testing" to "tes"."""
+
+    def test_words_survive_near_silence(self):
+        """Speech with nothing above 12 kHz and near-digital silence between words, as the DJI Mic
+        Rx sends it: the fine-tuned model alone kept almost none of p232_001 (-76 dB)."""
+        from scipy.signal import ellip, sosfiltfilt
+        c, sr = sf.read(str(NSB / 'data' / 'vbd' / 'clean' / 'p232_001.wav'), dtype='float32')
+        c = sosfiltfilt(ellip(10, 0.1, 100, 12000, fs=SR, output='sos'), c).astype(np.float32)
+        h = 480
+        fr = c[:len(c) // h * h].reshape(-1, h)
+        db = 10 * np.log10((fr.astype(np.float64) ** 2).mean(1) + 1e-12)
+        quiet = db < db.max() - 40                      # the receiver's gate: almost nothing left
+        fr[quiet] *= np.float32(1e-4)
+        x = fr.reshape(-1)
+        x.astype('<f4').tofile(WORK / 'gated.f32')
+        kept = {}
+        for floor in (True, False):
+            process(WORK / 'gated.f32', WORK / 'gated_out.f32', 0, floor=floor)
+            y = load(WORK / 'gated_out.f32')[DELAY:]
+            ref = x[:len(y)]
+            act = np.repeat(~quiet, h)[:len(y)]
+            k = np.sum(np.minimum(np.abs(y[act]), np.abs(ref[act])) ** 2) / np.sum(ref[act] ** 2)
+            kept['floor' if floor else 'no_floor'] = float(10 * np.log10(k + 1e-12))
+        REPORT['gated_kept_db'] = kept
+        self.assertGreater(kept['floor'], -2.0, kept)
+
+
 SIM_CASES = [(p, d, j) for p in (10, 3) for d in (-300, 0, 300) for j in (0, 3)]
 # The queue cannot be shorter than what the 10 ms capture packets force: 14.67 ms (model) +
 # 1.67 ms (frames waiting in the packetizer) + 6.67 ms (each packet holds one or two frames)
@@ -196,6 +225,9 @@ SIM_CASES = [(p, d, j) for p in (10, 3) for d in (-300, 0, 300) for j in (0, 3)]
 LATENCY_LIMIT = {10: 35.0, 3: 30.0}
 
 
+@unittest.skipUnless(os.environ.get('HV_FULL') == '1',
+                     'timing simulations (about 8 minutes): run with HV_FULL=1 after a change to the '
+                     'capture, queue, controller or resampler code')
 class SimulateTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -258,7 +290,7 @@ class SharedMemoryTests(unittest.TestCase):
             get = lambda off, fmt='<I': struct.unpack_from(fmt, shm, off)[0]
             out, trace = WORK / 'shm.f32', WORK / 'shm.pos'
             p = subprocess.Popen([str(EXE), '--simulate', str(WORK / 'on01.f32'), str(out), '--memory', name,
-                                  '--speed', '8', '--trace', str(trace)],
+                                  '--speed', '8', '--trace', str(trace), '--no-floor'],
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, creationflags=FLAGS)
 
             def wait_beats(n):
@@ -291,10 +323,9 @@ class SharedMemoryTests(unittest.TestCase):
 
             # The output follows the level: level 0 before the change, a 20 ms crossfade, level 2 after.
             x = load(WORK / 'on01.f32')
-            enh = load(WORK / 'p0.f32') if (WORK / 'p0.f32').exists() else None
-            if enh is None:
-                process(WORK / 'on01.f32', WORK / 'p0.f32', 0)
-                enh = load(WORK / 'p0.f32')
+            # this test is about the controls, so it runs without the input's noise floor
+            process(WORK / 'on01.f32', WORK / 'p0nofloor.f32', 0, floor=False)
+            enh = load(WORK / 'p0nofloor.f32')
             k = change['sample']
             lim = np.zeros(len(enh), np.float32)
             step = np.float32(LIM[2] / 960)

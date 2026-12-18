@@ -14,9 +14,10 @@ struct SimArgs {
     double speed = 0;          // virtual seconds per real second; 0 = as fast as possible
     int level = 0;
     uint32_t seed = 1;
+    bool floor = true;         // the model input's noise floor (Suppressor::set_floor)
 };
 
-int run_process(const std::wstring &in, const std::wstring &out, int level);
+int run_process(const std::wstring &in, const std::wstring &out, int level, bool floor = true);
 int run_simulate(const SimArgs &a);
 int run_list();
 int run_live(const std::wstring &memory, uint32_t parent_pid);

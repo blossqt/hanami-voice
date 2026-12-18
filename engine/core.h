@@ -25,6 +25,10 @@ public:
     void set_level(int level);        // crossfades lim over kRamp samples
     int level() const { return level_; }
     void process(const float *in, float *out);  // kFrame samples each
+    // A faint noise floor (rms, linear) added to the model's input only. Some receivers (DJI Mic
+    // Rx) send near-digital silence between words; the fine-tuned model was never trained on it
+    // and cuts words short there. 0 turns it off (tests comparing with fe_drv).
+    void set_floor(float rms) { floor_ = rms * 2.449490f; }   // triangular dither: amplitude = rms*sqrt(6)
     uint64_t samples() const { return n_; }      // samples processed since reset
 
     double last_run = 0;              // seconds spent in the last fe_run
@@ -37,6 +41,8 @@ private:
     float lim_ = 0, target_ = 0, step_ = 0;
     int ramp_ = 0;
     int level_ = 0;
+    float floor_ = 5.623413e-4f * 2.449490f;   // -65 dBFS rms
+    uint32_t seed_ = 0x9E3779B9u;
 };
 
 // Catmull-Rom fractional resampler. ratio = output samples per input sample.

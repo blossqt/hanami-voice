@@ -31,7 +31,7 @@ static int usage() {
     err("usage: HanamiVoice --version | --self-test <file> | --list | --run --memory <name> [--parent <pid>]\n"
         "       --install-cable | --remove-cable | --verify-cable [--cable-folder <dir>]\n"
         "       --rename-cable [--fake <file> [--deny]]\n"
-        "       --process <in.f32> <out.f32> --level <0|1|2>\n"
+        "       --process <in.f32> <out.f32> --level <0|1|2> [--no-floor]\n"
         "       --simulate <in.f32> <out.f32> [--drift-ppm N] [--jitter-ms J] [--render-period-ms P]\n");
     return 2;
 }
@@ -117,7 +117,7 @@ int wmain(int argc, wchar_t **argv) {
             std::wstring lv;
             int level = opt(L"--level", lv) ? _wtoi(lv.c_str()) : 0;
             if (level < 0 || level > 2) return usage();
-            return run_process(a[1], a[2], level);
+            return run_process(a[1], a[2], level, !has(L"--no-floor"));
         }
         SimArgs s;
         s.in = a[1];
@@ -129,6 +129,7 @@ int wmain(int argc, wchar_t **argv) {
         s.speed = dbl(L"--speed", 0);
         s.level = (int)dbl(L"--level", 0);
         s.seed = (uint32_t)dbl(L"--seed", 1);
+        s.floor = !has(L"--no-floor");
         opt(L"--memory", s.memory);
         opt(L"--trace", s.trace);
         if (s.period_ms < 0.5 || s.period_ms > 50 || std::fabs(s.drift_ppm) > 900 || s.phase < 0 || s.phase >= 1)

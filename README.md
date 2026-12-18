@@ -40,7 +40,8 @@ Raise the version in `app\hanamivoice\__init__.py`, commit, push, then
 ## Tests
 
 ```
-python tests\test_engine.py     (a venv with numpy, scipy and soundfile)
+python tests\test_engine.py     (a venv with numpy, scipy and soundfile; HV_FULL=1 adds the
+                                 timing simulations, for capture, queue or resampler changes)
 python tests\test_cable.py
 ```
 

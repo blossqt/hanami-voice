@@ -5,4 +5,4 @@ release kit, reads an app's version from app\<app>\__init__.py. build.ps1 reads 
 and stamps it into HanamiVoice.exe (its version resource and --version / --self-test).
 """
 
-__version__ = '1.1.0'
+__version__ = '1.1.1'

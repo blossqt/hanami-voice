@@ -24,6 +24,7 @@ float level_lim(int level) {
 void Suppressor::reset(int level) {
     fe_reset();
     std::fill(std::begin(hist_), std::end(hist_), 0.0f);
+    seed_ = 0x9E3779B9u;
     n_ = 0;
     level_ = level;
     lim_ = target_ = level_lim(level);
@@ -41,8 +42,23 @@ void Suppressor::set_level(int level) {
 
 void Suppressor::process(const float *in, float *out) {
     float enh[kFrame];
+    const float *x = in;
+    float floored[kFrame];
+    if (floor_ > 0) {
+        for (int i = 0; i < kFrame; i++) {
+            // xorshift32, two uniforms -> triangular noise in (-floor_, floor_)
+            uint32_t s = seed_;
+            s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+            float u1 = (float)(s >> 8) * (1.0f / 16777216.0f);
+            s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+            float u2 = (float)(s >> 8) * (1.0f / 16777216.0f);
+            seed_ = s;
+            floored[i] = in[i] + (u1 - u2) * floor_;
+        }
+        x = floored;
+    }
     double t0 = qpc_seconds();
-    fe_run(in, enh);
+    fe_run(x, enh);
     last_run = qpc_seconds() - t0;
     total_run += last_run;
     frames++;
