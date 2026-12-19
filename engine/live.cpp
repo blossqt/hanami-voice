@@ -7,6 +7,7 @@
 #include <mmdeviceapi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cwctype>
 #include <string>
@@ -225,13 +226,30 @@ struct Render : RenderIO {
     bool low_latency = false;
     bool failed = false;
     // Low latency: the device's own buffer is only about two of its small periods, too
-    // short for the 10 ms blocks the capture side delivers. The blocks wait in `soft`
-    // and pump() moves them into the device on its own period events (ev).
+    // short for the 10 ms blocks the capture side delivers. The blocks wait in `soft`,
+    // and a feeder thread of its own (feed()) moves them into the device on each of its
+    // period events (ev), at MMCSS's critical priority, so a slow model frame on the
+    // capture thread never delays a refill. `lock` guards soft and the render client.
     HANDLE ev = nullptr;
+    HANDLE quit = nullptr;
+    HANDLE feeder = nullptr;
+    CRITICAL_SECTION lock;
     std::vector<float> soft;
     size_t soft_head = 0;
     bool started = false;
-    uint32_t starved = 0;             // device found empty while blocks were waiting
+    std::atomic<bool> feed_failed{false};
+    std::atomic<uint32_t> starved{0};  // device found empty while blocks were waiting
+
+    Render() { InitializeCriticalSection(&lock); }
+    ~Render() {
+        stop_feeder();
+        DeleteCriticalSection(&lock);
+    }
+    struct Hold {
+        CRITICAL_SECTION &c;
+        explicit Hold(CRITICAL_SECTION &c) : c(c) { EnterCriticalSection(&c); }
+        ~Hold() { LeaveCriticalSection(&c); }
+    };
 
     bool open(IMMDevice *d) {
         // At the engine's smallest period when the mix format is 48 kHz float:
@@ -282,6 +300,7 @@ struct Render : RenderIO {
         return SUCCEEDED(ac->GetService(__uuidof(IAudioRenderClient), (void **)&rc));
     }
     void close() {
+        stop_feeder();
         if (ac) ac->Stop();
         release(rc);
         release(ac);
@@ -289,15 +308,53 @@ struct Render : RenderIO {
         ev = nullptr;
     }
 
+    void stop_feeder() {
+        if (feeder) {
+            SetEvent(quit);
+            WaitForSingleObject(feeder, INFINITE);
+            CloseHandle(feeder);
+            feeder = nullptr;
+        }
+        if (quit) CloseHandle(quit);
+        quit = nullptr;
+    }
+
+    static DWORD WINAPI feed_main(void *self) {
+        ((Render *)self)->feed();
+        return 0;
+    }
+    void feed() {
+        if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
+            feed_failed = true;
+            return;
+        }
+        DWORD task = 0;
+        HANDLE mm = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task);
+        if (mm) AvSetMmThreadPriority(mm, AVRT_PRIORITY_CRITICAL);
+        else SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        HANDLE hs[2] = {quit, ev};
+        for (;;) {
+            DWORD w = WaitForMultipleObjects(2, hs, FALSE, 200);
+            if (w == WAIT_OBJECT_0) break;
+            Hold h(lock);
+            if (!pump()) {
+                feed_failed = true;
+                break;
+            }
+        }
+        if (mm) AvRevertMmThreadCharacteristics(mm);
+        CoUninitialize();
+    }
+
     size_t waiting() const { return soft.size() - soft_head; }
 
-    // Low latency: as much of `soft` as the device has room for.
+    // Low latency, under `lock`: as much of `soft` as the device has room for.
     bool pump() {
         UINT32 p = 0;
         if (FAILED(ac->GetCurrentPadding(&p))) return failed = true, false;
         if (started && p == 0 && waiting() > 0) {
-            starved++;
-            logf("render device starved (%u)", starved);
+            uint32_t s = ++starved;
+            logf("render device starved (%u)", s);
         }
         uint32_t n = (uint32_t)std::min<size_t>(frames > p ? frames - p : 0, waiting());
         if (n && !put(soft.data() + soft_head, n)) return false;
@@ -310,6 +367,14 @@ struct Render : RenderIO {
     }
 
     bool padding(uint32_t &f) override {
+        if (feed_failed) return failed = true, false;
+        if (!low_latency) {
+            UINT32 p = 0;
+            if (FAILED(ac->GetCurrentPadding(&p))) return failed = true, false;
+            f = p;
+            return true;
+        }
+        Hold h(lock);
         UINT32 p = 0;
         if (FAILED(ac->GetCurrentPadding(&p))) return failed = true, false;
         f = p + (uint32_t)waiting();
@@ -318,6 +383,8 @@ struct Render : RenderIO {
     uint32_t capacity() override { return low_latency ? 48000 : frames; }
     bool write(const float *y, const double *, uint32_t n) override {
         if (!low_latency) return put(y, n);
+        if (feed_failed) return failed = true, false;
+        Hold h(lock);
         soft.insert(soft.end(), y, y + n);
         return pump();
     }
@@ -337,7 +404,18 @@ struct Render : RenderIO {
         if (FAILED(rc->ReleaseBuffer(n, 0))) return failed = true, false;
         return true;
     }
-    bool start() override { return (started = SUCCEEDED(ac->Start())) || (failed = true, false); }
+    bool start() override {
+        {
+            Hold h(lock);
+            if (!(started = SUCCEEDED(ac->Start()))) return failed = true, false;
+        }
+        if (low_latency && !feeder) {
+            quit = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            feeder = quit ? CreateThread(nullptr, 0, feed_main, this, 0, nullptr) : nullptr;
+            if (!feeder) return failed = true, false;
+        }
+        return true;
+    }
     double now() override { return qpc_seconds(); }
 };
 
@@ -440,11 +518,8 @@ private:
         st.reset(shm_.level(), render.period, cap.packet);
         if (FAILED(cap.ac->Start())) return Outcome::CaptureError;
         shm_.set_state(kRunning);
-        // The render event only exists in low latency; a never-set event stands in otherwise.
-        HANDLE idle = render.ev ? nullptr : CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        struct Closer { HANDLE h; ~Closer() { if (h) CloseHandle(h); } } closer{idle};
-        HANDLE hs[4] = {cap.ev, timer_, render.ev ? render.ev : idle, parent_};
-        DWORD nh = parent_ ? 4 : 3;
+        HANDLE hs[3] = {cap.ev, timer_, parent_};
+        DWORD nh = parent_ ? 3 : 2;
         double t0 = qpc_seconds();
         double last_packet = t0, last_check = t0, last_stats = t0;
         uint64_t k = 0;
@@ -453,10 +528,8 @@ private:
         for (;;) {
             DWORD w = WaitForMultipleObjects(nh, hs, FALSE, 50);
             double t = qpc_seconds();
-            if (w == WAIT_OBJECT_0 + 3) return Outcome::Exit;
-            if (w == WAIT_OBJECT_0 + 2) {
-                if (!render.pump()) return Outcome::RenderError;
-            }
+            if (w == WAIT_OBJECT_0 + 2) return Outcome::Exit;
+            if (render.feed_failed) return Outcome::RenderError;
             if (w == WAIT_OBJECT_0) {
                 for (;;) {
                     UINT32 next = 0;
@@ -488,7 +561,7 @@ private:
             }
             housekeeping(t);
             if (t - last_stats >= 0.1) {
-                shm_.set_stats((float)st.load(), (float)st.delay_ms(), st.stats.underruns + render.starved);
+                shm_.set_stats((float)st.load(), (float)st.delay_ms(), st.stats.underruns + render.starved.load());
                 last_stats = t;
             }
             if (shm_.stop()) return Outcome::Exit;
