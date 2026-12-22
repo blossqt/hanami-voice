@@ -1,0 +1,3 @@
+# What build/leakcheck.py lets by, one a line. This file is public: ask the owner before adding to it,
+# and never put a private word here.
+alex@vsi.tv  # a public dataset's credit, in third_party's TRAINING-DATA.txt

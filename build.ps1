@@ -17,7 +17,7 @@
 param(
     [string]$Out = (Join-Path $env:LOCALAPPDATA 'HanamiVoiceBuild\engine'),
     [string]$Obj = (Join-Path $env:LOCALAPPDATA 'HanamiVoiceBuild\obj'),
-    [string]$Gcc = 'C:\Users\me\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\GrabbitBuild\msys64\ucrt64\bin'
+    [string]$Gcc = (Join-Path $env:LOCALAPPDATA 'Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\GrabbitBuild\msys64\ucrt64\bin')
 )
 
 $ErrorActionPreference = 'Stop'

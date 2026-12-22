@@ -1,7 +1,7 @@
 """Tests for HanamiVoice.exe, the noise-removal engine (engine\\). VB-CABLE's helper: test_cable.py.
 
 Run with the audio venv (numpy, scipy, soundfile):
-    C:\\Users\\me\\AppData\\Local\\Temp\\nsb\\venv\\Scripts\\python.exe tests\\test_engine.py
+    %TEMP%\\nsb\\venv\\Scripts\\python.exe tests\\test_engine.py
 
 No test opens a microphone, plays audio or streams to a device: --run is only started where
 it exits before touching devices (a second instance), and --list only enumerates endpoints.
@@ -28,8 +28,8 @@ import soundfile as sf
 HERE = Path(__file__).resolve().parent
 VOICE = HERE.parent
 VERSION = __import__('re').search(r"__version__ = '([^']+)'", (VOICE / 'app' / 'hanamivoice' / '__init__.py').read_text()).group(1)
-GCC_BIN = Path(r'C:\Users\me\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\GrabbitBuild\msys64\ucrt64\bin')
-NSB = Path(r'C:\Users\me\AppData\Local\Temp\nsb')
+GCC_BIN = Path(os.environ['LOCALAPPDATA']) / r'Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\GrabbitBuild\msys64\ucrt64\bin'
+NSB = Path(os.environ['LOCALAPPDATA']) / 'Temp' / 'nsb'
 FE_DRV = NSB / 'build' / 'fe' / 'fe_drv.exe'
 WAVS = [NSB / 'data' / 'onset' / 'noisy' / f'on_0{i}.wav' for i in (1, 2, 3, 4)]
 FLAGS = 0x00004000 | 0x08000000  # BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW
